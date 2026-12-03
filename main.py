@@ -14,8 +14,10 @@ from telegram.ext import (
 
 logging.basicConfig(level=logging.INFO)
 
-# توکن جدید را بین کوتیشن‌ها بگذار
-TOKEN = "PASTE_NEW_TOKEN_HERE"
+try:
+    from config import TOKEN
+except ImportError:
+    raise SystemExit("فایل config.py روی سرور ساخته نشده است.")
 
 BASE_URL = "https://k.zetser.ir/bot"
 BASE_FILE_URL = "https://k.zetser.ir/file/bot"

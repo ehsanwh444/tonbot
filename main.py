@@ -11,10 +11,14 @@ from telegram.ext import (
     CommandHandler,
     ContextTypes,
     MessageHandler,
+    TypeHandler,
     filters,
 )
 
 logging.basicConfig(level=logging.INFO)
+# جلوگیری از نوشته شدن توکن در کنسول
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 try:
     from config import TOKEN
@@ -242,10 +246,10 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await safe_answer(query, f"خطا: {e}", alert=True)
 
 
-async def log_all(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """همه پیام‌های گروه را در کنسول می‌نویسد (برای عیب‌یابی)."""
+async def log_everything(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """هر آپدیتی که کوآرک به ربات می‌فرستد را در کنسول می‌نویسد (عیب‌یابی)."""
     try:
-        logging.info("GROUP UPDATE: %s", str(update.to_dict())[:600])
+        logging.info("UPDATE: %s", str(update.to_dict())[:500])
     except Exception:
         pass
 
@@ -262,7 +266,6 @@ async def on_group_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     dice = getattr(msg, "dice", None)
     text = msg.text or ""
 
-    # اسلات به‌صورت متن ساده رسیده (dice نیست)
     if dice is None:
         if "🎰" in text and DEBUG:
             await msg.reply_text("🔧 ربات پیام متنی 🎰 دید، ولی به‌صورت dice نبود.")
@@ -338,6 +341,7 @@ def main():
         .concurrent_updates(True)
         .build()
     )
+    app.add_handler(TypeHandler(Update, log_everything), group=-1)
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CommandHandler("startgame", startgame))
@@ -348,7 +352,6 @@ def main():
     app.add_handler(
         MessageHandler(filters.ChatType.GROUPS & ~filters.COMMAND, on_group_message)
     )
-    app.add_handler(MessageHandler(filters.ChatType.GROUPS, log_all), group=1)
     app.add_error_handler(on_error)
     app.run_polling(allowed_updates=["message", "callback_query"])
 

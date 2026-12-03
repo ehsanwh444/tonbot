@@ -21,6 +21,9 @@ try:
 except ImportError:
     raise SystemExit("فایل config.py روی سرور ساخته نشده است.")
 
+# وقتی مشکل حل شد این را False کن
+DEBUG = True
+
 BASE_URL = "https://k.zetser.ir/bot"
 BASE_FILE_URL = "https://k.zetser.ir/file/bot"
 
@@ -239,17 +242,49 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await safe_answer(query, f"خطا: {e}", alert=True)
 
 
-async def on_slot(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def log_all(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """همه پیام‌های گروه را در کنسول می‌نویسد (برای عیب‌یابی)."""
+    try:
+        logging.info("GROUP UPDATE: %s", str(update.to_dict())[:600])
+    except Exception:
+        pass
+
+
+async def on_group_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.effective_message
+    if msg is None:
+        return
+
     game = games.get(msg.chat_id)
-    if not game or msg.dice is None:
+    if not game:
+        return
+
+    dice = getattr(msg, "dice", None)
+    text = msg.text or ""
+
+    # اسلات به‌صورت متن ساده رسیده (dice نیست)
+    if dice is None:
+        if "🎰" in text and DEBUG:
+            await msg.reply_text("🔧 ربات پیام متنی 🎰 دید، ولی به‌صورت dice نبود.")
+        return
+
+    emoji = getattr(dice, "emoji", "")
+    value = getattr(dice, "value", None)
+
+    if "🎰" not in str(emoji):
         return
 
     if getattr(msg, "forward_origin", None) or getattr(msg, "forward_date", None):
         return
 
-    left, mid, right = decode_slot(msg.dice.value)
-    logging.info("slot value %s -> %s %s %s", msg.dice.value, left, mid, right)
+    left, mid, right = decode_slot(value)
+    logging.info("slot emoji=%s value=%s -> %s %s %s", emoji, value, left, mid, right)
+
+    if DEBUG:
+        await msg.reply_text(
+            f"🔧 emoji={emoji} | value={value} | نمادها={left},{mid},{right} | ست={game['mode']}"
+        )
+
     if not (left == mid == right):
         return
 
@@ -310,7 +345,10 @@ def main():
     app.add_handler(CommandHandler("addadmin", addadmin))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, on_new_members))
-    app.add_handler(MessageHandler(filters.Dice.SLOT_MACHINE & filters.ChatType.GROUPS, on_slot))
+    app.add_handler(
+        MessageHandler(filters.ChatType.GROUPS & ~filters.COMMAND, on_group_message)
+    )
+    app.add_handler(MessageHandler(filters.ChatType.GROUPS, log_all), group=1)
     app.add_error_handler(on_error)
     app.run_polling(allowed_updates=["message", "callback_query"])
 

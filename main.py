@@ -41,8 +41,17 @@ def decode_slot(value: int):
 
 
 async def is_admin(context, chat_id, user_id) -> bool:
-    member = await context.bot.get_chat_member(chat_id, user_id)
-    return member.status in ("administrator", "creator")
+    try:
+        member = await context.bot.get_chat_member(chat_id, user_id)
+        return str(member.status) in ("administrator", "creator", "owner")
+    except Exception as e:
+        logging.error("get_chat_member failed: %s", e)
+        try:
+            admins = await context.bot.get_chat_administrators(chat_id)
+            return any(a.user.id == user_id for a in admins)
+        except Exception as e2:
+            logging.error("get_chat_administrators failed: %s", e2)
+            return False
 
 
 def keyboard() -> InlineKeyboardMarkup:
@@ -80,6 +89,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def startgame(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat = update.effective_chat
     user = update.effective_user
+    logging.info("startgame from user %s in chat %s (%s)", user.id, chat.id, chat.type)
     if chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
         await update.message.reply_text("این دستور فقط داخل گروه کار می‌کند.")
         return
@@ -127,6 +137,7 @@ async def on_slot(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     left, mid, right = decode_slot(msg.dice.value)
+    logging.info("slot value %s -> %s %s %s", msg.dice.value, left, mid, right)
     if not (left == mid == right):
         return
 
@@ -166,6 +177,10 @@ async def endgame(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(text, parse_mode=ParseMode.HTML)
 
 
+async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE):
+    logging.error("Unhandled error", exc_info=context.error)
+
+
 def main():
     app = (
         ApplicationBuilder()
@@ -181,6 +196,7 @@ def main():
     app.add_handler(CommandHandler("endgame", endgame))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.Dice.SLOT_MACHINE & filters.ChatType.GROUPS, on_slot))
+    app.add_error_handler(on_error)
     app.run_polling()
 
 

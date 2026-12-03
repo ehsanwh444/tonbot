@@ -59,7 +59,7 @@ def save_admins(data):
         logging.error("save admins failed: %s", e)
 
 
-admins = load_admins()  # {"chat_id": [user_id, ...]}
+admins = load_admins()
 
 
 def get_admins(chat_id):
@@ -76,12 +76,27 @@ def add_admin(chat_id, user_id):
 async def is_admin(context, chat_id, user_id) -> bool:
     if user_id in get_admins(chat_id):
         return True
-    # اگر کوآرک روزی این متد را اضافه کرد، از آن هم استفاده می‌شود
     try:
         member = await context.bot.get_chat_member(chat_id, user_id)
         return str(getattr(member, "status", "")).lower() in ADMIN_STATUSES
     except Exception:
         return False
+
+
+# ---------- ابزارهای امن ----------
+async def safe_answer(query, text=None, alert=False):
+    try:
+        await query.answer(text, show_alert=alert)
+    except Exception as e:
+        logging.warning("answer_callback_query failed: %s", e)
+
+
+async def safe_edit(query, context, chat_id, text):
+    try:
+        await query.edit_message_text(text)
+    except Exception as e:
+        logging.warning("edit_message_text failed (%s), sending new message", e)
+        await context.bot.send_message(chat_id, text)
 
 
 # ---------- بازی ----------
@@ -124,7 +139,6 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def on_new_members(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """وقتی ربات به گروه اضافه شد، اضافه‌کننده مدیر بازی می‌شود."""
     msg = update.effective_message
     if not msg or not msg.new_chat_members:
         return
@@ -148,7 +162,6 @@ async def startgame(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if not await is_admin(context, chat.id, user.id):
         if not get_admins(chat.id):
-            # هنوز مدیری ثبت نشده: اولین نفر ثبت می‌شود
             add_admin(chat.id, user.id)
             await update.message.reply_text("✅ شما به‌عنوان مدیر بازی این گروه ثبت شدید.")
         else:
@@ -187,27 +200,43 @@ async def addadmin(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    chat_id = query.message.chat_id
+    logging.info("callback received: data=%s from=%s", query.data, query.from_user.id)
+    try:
+        msg = query.message
+        if msg is not None and getattr(msg, "chat", None) is not None:
+            chat_id = msg.chat.id
+        else:
+            chat_id = update.effective_chat.id
 
-    if not await is_admin(context, chat_id, query.from_user.id):
-        await query.answer("فقط مدیران بازی می‌توانند انتخاب کنند.", show_alert=True)
-        return
-
-    await query.answer()
-
-    if query.data == "back":
-        await query.edit_message_text("لغو شد.")
-        return
-
-    if query.data.startswith("mode:"):
-        mode = query.data.split(":", 1)[1]
-        if mode not in MODES or chat_id in games:
+        if not await is_admin(context, chat_id, query.from_user.id):
+            await safe_answer(query, "فقط مدیران بازی می‌توانند انتخاب کنند.", alert=True)
             return
-        games[chat_id] = {"mode": mode, "winners": []}
-        label = MODES[mode][0]
-        await query.edit_message_text(
-            f"✅ بازی شروع شد!\nست برنده: {label}\n\n🎰 ایموجی اسلات بفرستید و شانستان را امتحان کنید."
-        )
+
+        if query.data == "back":
+            await safe_answer(query)
+            await safe_edit(query, context, chat_id, "لغو شد.")
+            return
+
+        if query.data and query.data.startswith("mode:"):
+            mode = query.data.split(":", 1)[1]
+            if mode not in MODES:
+                await safe_answer(query)
+                return
+            if chat_id in games:
+                await safe_answer(query, "بازی در جریان است.", alert=True)
+                return
+            games[chat_id] = {"mode": mode, "winners": []}
+            label = MODES[mode][0]
+            await safe_answer(query, "بازی شروع شد!")
+            await safe_edit(
+                query,
+                context,
+                chat_id,
+                f"✅ بازی شروع شد!\nست برنده: {label}\n\n🎰 ایموجی اسلات بفرستید و شانستان را امتحان کنید.",
+            )
+    except Exception as e:
+        logging.error("on_button error", exc_info=e)
+        await safe_answer(query, f"خطا: {e}", alert=True)
 
 
 async def on_slot(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -283,7 +312,7 @@ def main():
     app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, on_new_members))
     app.add_handler(MessageHandler(filters.Dice.SLOT_MACHINE & filters.ChatType.GROUPS, on_slot))
     app.add_error_handler(on_error)
-    app.run_polling()
+    app.run_polling(allowed_updates=["message", "callback_query"])
 
 
 if __name__ == "__main__":

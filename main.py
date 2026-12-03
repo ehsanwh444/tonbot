@@ -32,6 +32,8 @@ MODES = {
     "bar": ("BAR", 0),
 }
 
+ADMIN_STATUSES = {"administrator", "creator", "owner", "admin"}
+
 games = {}
 
 
@@ -40,18 +42,30 @@ def decode_slot(value: int):
     return v % 4, (v // 4) % 4, (v // 16) % 4
 
 
-async def is_admin(context, chat_id, user_id) -> bool:
+async def check_admin(context, chat_id, user_id):
+    """برمی‌گرداند (مدیر هست یا نه، متن دیباگ)"""
+    info = []
     try:
         member = await context.bot.get_chat_member(chat_id, user_id)
-        return str(member.status) in ("administrator", "creator", "owner")
+        status = str(getattr(member, "status", ""))
+        info.append(f"status={status}")
+        if status.lower() in ADMIN_STATUSES:
+            return True, ""
     except Exception as e:
-        logging.error("get_chat_member failed: %s", e)
-        try:
-            admins = await context.bot.get_chat_administrators(chat_id)
-            return any(a.user.id == user_id for a in admins)
-        except Exception as e2:
-            logging.error("get_chat_administrators failed: %s", e2)
-            return False
+        info.append(f"getChatMember error: {e}")
+
+    try:
+        admins = await context.bot.get_chat_administrators(chat_id)
+        info.append("admins=" + ",".join(f"{a.user.id}:{a.status}" for a in admins))
+        if any(a.user.id == user_id for a in admins):
+            return True, ""
+    except Exception as e:
+        info.append(f"getChatAdministrators error: {e}")
+
+    info.append(f"your_id={user_id}")
+    text = " | ".join(info)
+    logging.error("admin check failed: %s", text)
+    return False, text
 
 
 def keyboard() -> InlineKeyboardMarkup:
@@ -89,12 +103,14 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def startgame(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat = update.effective_chat
     user = update.effective_user
-    logging.info("startgame from user %s in chat %s (%s)", user.id, chat.id, chat.type)
     if chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
         await update.message.reply_text("این دستور فقط داخل گروه کار می‌کند.")
         return
-    if not await is_admin(context, chat.id, user.id):
-        await update.message.reply_text("فقط مدیران گروه می‌توانند بازی را شروع کنند.")
+    ok, debug = await check_admin(context, chat.id, user.id)
+    if not ok:
+        await update.message.reply_text(
+            "فقط مدیران گروه می‌توانند بازی را شروع کنند.\n\n🔧 " + debug
+        )
         return
     if chat.id in games:
         await update.message.reply_text("یک بازی در جریان است. برای پایان از /endgame استفاده کنید.")
@@ -106,7 +122,8 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     chat_id = query.message.chat_id
 
-    if not await is_admin(context, chat_id, query.from_user.id):
+    ok, debug = await check_admin(context, chat_id, query.from_user.id)
+    if not ok:
         await query.answer("فقط مدیران گروه می‌توانند انتخاب کنند.", show_alert=True)
         return
 
@@ -160,8 +177,11 @@ async def on_slot(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def endgame(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat = update.effective_chat
-    if not await is_admin(context, chat.id, update.effective_user.id):
-        await update.message.reply_text("فقط مدیران گروه می‌توانند بازی را تمام کنند.")
+    ok, debug = await check_admin(context, chat.id, update.effective_user.id)
+    if not ok:
+        await update.message.reply_text(
+            "فقط مدیران گروه می‌توانند بازی را تمام کنند.\n\n🔧 " + debug
+        )
         return
 
     game = games.pop(chat.id, None)

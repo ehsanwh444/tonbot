@@ -16,7 +16,6 @@ from telegram.ext import (
 )
 
 logging.basicConfig(level=logging.INFO)
-# جلوگیری از نوشته شدن توکن در کنسول
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 
@@ -25,7 +24,6 @@ try:
 except ImportError:
     raise SystemExit("فایل config.py روی سرور ساخته نشده است.")
 
-# وقتی مشکل حل شد این را False کن
 DEBUG = True
 
 BASE_URL = "https://k.zetser.ir/bot"
@@ -49,7 +47,6 @@ ADMINS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "admins.j
 games = {}
 
 
-# ---------- ثبت مدیران هر گروه ----------
 def load_admins():
     try:
         with open(ADMINS_FILE, encoding="utf-8") as f:
@@ -90,7 +87,6 @@ async def is_admin(context, chat_id, user_id) -> bool:
         return False
 
 
-# ---------- ابزارهای امن ----------
 async def safe_answer(query, text=None, alert=False):
     try:
         await query.answer(text, show_alert=alert)
@@ -106,25 +102,25 @@ async def safe_edit(query, context, chat_id, text):
         await context.bot.send_message(chat_id, text)
 
 
-# ---------- بازی ----------
 def decode_slot(value: int):
     v = value - 1
     return v % 4, (v // 4) % 4, (v // 16) % 4
 
 
-def keyboard() -> InlineKeyboardMarkup:
+def keyboard(chat_id) -> InlineKeyboardMarkup:
+    c = chat_id
     return InlineKeyboardMarkup(
         [
-            [InlineKeyboardButton("🎰 همه", callback_data="mode:all")],
+            [InlineKeyboardButton("🎰 همه", callback_data=f"mode:all:{c}")],
             [
-                InlineKeyboardButton("7️⃣", callback_data="mode:seven"),
-                InlineKeyboardButton("🍋", callback_data="mode:lemon"),
+                InlineKeyboardButton("7️⃣", callback_data=f"mode:seven:{c}"),
+                InlineKeyboardButton("🍋", callback_data=f"mode:lemon:{c}"),
             ],
             [
-                InlineKeyboardButton("🍇", callback_data="mode:grape"),
-                InlineKeyboardButton("BAR", callback_data="mode:bar"),
+                InlineKeyboardButton("🍇", callback_data=f"mode:grape:{c}"),
+                InlineKeyboardButton("BAR", callback_data=f"mode:bar:{c}"),
             ],
-            [InlineKeyboardButton("🔙 بازگشت", callback_data="back")],
+            [InlineKeyboardButton("🔙 بازگشت", callback_data=f"back:x:{c}")],
         ]
     )
 
@@ -181,7 +177,9 @@ async def startgame(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if chat.id in games:
         await update.message.reply_text("یک بازی در جریان است. برای پایان از /endgame استفاده کنید.")
         return
-    await update.message.reply_text("🎰 نوع ست کازینو را انتخاب کنید:", reply_markup=keyboard())
+    await update.message.reply_text(
+        "🎰 نوع ست کازینو را انتخاب کنید:", reply_markup=keyboard(chat.id)
+    )
 
 
 async def addadmin(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -209,23 +207,28 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     logging.info("callback received: data=%s from=%s", query.data, query.from_user.id)
     try:
-        msg = query.message
-        if msg is not None and getattr(msg, "chat", None) is not None:
-            chat_id = msg.chat.id
-        else:
-            chat_id = update.effective_chat.id
+        parts = (query.data or "").split(":")
+        action = parts[0]
+        mode = parts[1] if len(parts) > 1 else ""
+        try:
+            chat_id = int(parts[2])
+        except (IndexError, ValueError):
+            msg = query.message
+            if msg is not None and getattr(msg, "chat", None) is not None:
+                chat_id = msg.chat.id
+            else:
+                chat_id = update.effective_chat.id
 
         if not await is_admin(context, chat_id, query.from_user.id):
             await safe_answer(query, "فقط مدیران بازی می‌توانند انتخاب کنند.", alert=True)
             return
 
-        if query.data == "back":
+        if action == "back":
             await safe_answer(query)
             await safe_edit(query, context, chat_id, "لغو شد.")
             return
 
-        if query.data and query.data.startswith("mode:"):
-            mode = query.data.split(":", 1)[1]
+        if action == "mode":
             if mode not in MODES:
                 await safe_answer(query)
                 return
@@ -233,6 +236,7 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await safe_answer(query, "بازی در جریان است.", alert=True)
                 return
             games[chat_id] = {"mode": mode, "winners": []}
+            logging.info("GAME STARTED chat_id=%s mode=%s", chat_id, mode)
             label = MODES[mode][0]
             await safe_answer(query, "بازی شروع شد!")
             await safe_edit(
@@ -247,7 +251,6 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def log_everything(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """هر آپدیتی که کوآرک به ربات می‌فرستد را در کنسول می‌نویسد (عیب‌یابی)."""
     try:
         logging.info("UPDATE: %s", str(update.to_dict())[:500])
     except Exception:
@@ -260,6 +263,13 @@ async def on_group_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     game = games.get(msg.chat_id)
+    logging.info(
+        "GROUP MSG chat_id=%s has_game=%s has_dice=%s games=%s",
+        msg.chat_id,
+        bool(game),
+        getattr(msg, "dice", None) is not None,
+        list(games.keys()),
+    )
     if not game:
         return
 

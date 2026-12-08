@@ -303,7 +303,10 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     elif kind == "h":
         await show(q, context, cid, HELP.get(arg, SOON), Markup([back_row(cid, "help")]))
-    async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+
+
+#END
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(
         "سلام! 👋 ربات را داخل گروه ادمین کنید و «پنل» بنویسید."
     )
@@ -595,3 +598,6 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+#END

@@ -608,3 +608,211 @@ if __name__ == "__main__":
 
 
 #END
+def mention(u):
+    return f"@{u.username}" if u.username else u.full_name
+
+
+async def install(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg = update.effective_message
+    cid = msg.chat_id
+    d = chat_db(cid)
+    try:
+        for a in await context.bot.get_chat_administrators(cid):
+            u = a.user
+            if u.is_bot:
+                continue
+            remember(d, u)
+            status = str(getattr(a.status, "value", a.status)).lower()
+            target = d["owners"] if status in ("creator", "owner") else d["admins"]
+            if u.id not in target:
+                target.append(u.id)
+    except Exception as e:
+        logging.warning("get admins failed: %s", e)
+    adder = msg.from_user
+    if adder and not adder.is_bot and not d["owners"]:
+        remember(d, adder)
+        d["owners"].append(adder.id)
+    save()
+    owners = "\n".join(f"▸ {label(d, u)}" for u in d["owners"]) or "▸ ثبت نشد"
+    admins = "\n".join(f"▸ {label(d, u)}" for u in d["admins"]) or "▸ ثبت نشد"
+    await msg.reply_text(
+        "🔰 ربات با موفقیت در گروه نصب شد\n\n"
+        f"➕ مالک گروه:\n{owners}\n\n"
+        f"➕ ادمین های گروه:\n{admins}\n\n"
+        "🛠 بطور پیشفرض قفل های زیر در گروه شما فعال شد :\n\n"
+        "✅ قفل لینک فعال\n✅ قفل فایل فعال\n✅ قفل سرویس کوارک فعال\n"
+        "✅ قفل ورود ربات فعال\n✅ قفل اد کننده ربات فعال\n"
+        "✅ قفل دستورات عمومی فعال\n✅ خوش آمدگویی فعال\n\n"
+        "📚 برای مشاهده راهنما کلمه «راهنما» را ارسال نمایید\n"
+        "⚙️ برای دریافت پنل تنظیمات کلمه «پنل» را ارسال نمایید"
+    )
+
+
+async def on_members(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg = update.effective_message
+    cid = msg.chat_id
+    if any(u.id == context.bot.id for u in msg.new_chat_members):
+        await install(update, context)
+        return
+    d = chat_db(cid)
+    adder = msg.from_user
+    adder_ok = bool(adder) and await is_admin(context, cid, adder.id)
+    for u in msg.new_chat_members:
+        if u.is_bot and (d["locks"]["bot"] or d["locks"]["addbot"]) and not adder_ok:
+            try:
+                await context.bot.ban_chat_member(cid, u.id)
+            except Exception as e:
+                logging.warning("kick bot failed: %s", e)
+            continue
+        if u.id in d["banned"]:
+            try:
+                await context.bot.ban_chat_member(cid, u.id)
+            except Exception:
+                pass
+            continue
+        if d["welcome"] and not u.is_bot:
+            text = d["welcome_text"].replace("{name}", mention(u))
+            text = text.replace("{group}", msg.chat.title or "")
+            await msg.reply_text(text)
+
+
+LINK_RE = re.compile(r"(https?://|www\.|t\.me/|\b[\w-]+\.(?:com|ir|org|net|me|io|info|xyz)\b)", re.I)
+USER_RE = re.compile(r"@\w{3,}")
+TAG_RE = re.compile(r"#\w+")
+EMOJI_RE = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF]")
+
+
+async def enforce(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg, chat, user = update.effective_message, update.effective_chat, update.effective_user
+    if msg is None or chat is None or user is None or chat.type not in GROUP_TYPES:
+        return
+    if user.id == context.bot.id:
+        return
+    d = chat_db(chat.id)
+    L = d["locks"]
+
+    async def kill():
+        try:
+            await msg.delete()
+        except Exception as e:
+            logging.warning("delete failed: %s", e)
+
+    if (msg.new_chat_members or msg.left_chat_member or msg.pinned_message
+            or msg.new_chat_title or msg.new_chat_photo or msg.delete_chat_photo):
+        if L["service"]:
+            await kill()
+        return
+
+    if await is_admin(context, chat.id, user.id) or user.id in d["special"] or user.id in d["exempt"]:
+        return
+
+    if user.id in d["muted"] or user.id in d["banned"]:
+        await kill()
+        return
+
+    if d["flood"] and update.edited_message is None:
+        now = time.time()
+        fkey = (chat.id, user.id)
+        hist = [t for t in FLOOD.get(fkey, []) if now - t < FLOOD_SECS]
+        hist.append(now)
+        FLOOD[fkey] = hist
+        if len(hist) > d["flood"]:
+            FLOOD[fkey] = []
+            await kill()
+            await add_warn(context, chat.id, user, d, "ارسال پیام رگباری")
+            return
+
+    text = (msg.text or msg.caption or "")
+    low = text.lower()
+    ents = list(msg.entities or []) + list(msg.caption_entities or [])
+    types = {str(getattr(e.type, "value", e.type)) for e in ents}
+    edited = update.edited_message is not None
+    forwarded = getattr(msg, "forward_origin", None) or getattr(msg, "forward_date", None)
+
+    checks = [
+        L["link"] and (LINK_RE.search(text) or "url" in types),
+        L["hyperlink"] and "text_link" in types,
+        L["username"] and USER_RE.search(text),
+        L["hashtag"] and TAG_RE.search(text),
+        L["text"] and msg.text and not msg.text.startswith("/"),
+        L["emoji"] and EMOJI_RE.search(text),
+        L["swear"] and any(w in low for w in d["filters"]),
+        L["forward"] and forwarded,
+        L["button"] and msg.reply_markup,
+        L["game"] and (msg.game or msg.dice),
+        L["hidden"] and msg.sender_chat,
+        L["bot"] and user.is_bot,
+        L["edit"] and edited,
+        L["editmedia"] and edited and (msg.photo or msg.video or msg.document or msg.animation or msg.audio),
+        L["file"] and msg.document and not msg.animation,
+        L["photo"] and msg.photo,
+        L["video"] and (msg.video or msg.video_note),
+        L["sticker"] and msg.sticker,
+        L["gif"] and msg.animation,
+        L["voice"] and (msg.voice or msg.audio),
+        L["contact"] and msg.contact,
+        L["location"] and msg.location,
+        L["cmds"] and text.startswith("/"),
+    ]
+    if any(checks):
+        await kill()
+
+
+async def auto_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg, chat = update.effective_message, update.effective_chat
+    if msg is None or chat is None or chat.type not in GROUP_TYPES or not msg.text:
+        return
+    d = chat_db(chat.id)
+    answer = d["autoreply"].get(msg.text.strip().lower())
+    if answer:
+        await msg.reply_text(answer)
+
+
+async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE):
+    logging.error("Unhandled error", exc_info=context.error)
+
+
+def main():
+    app = (
+        ApplicationBuilder()
+        .token(TOKEN)
+        .base_url(BASE_URL)
+        .base_file_url(BASE_FILE_URL)
+        .concurrent_updates(True)
+        .connect_timeout(30)
+        .read_timeout(30)
+        .write_timeout(30)
+        .pool_timeout(30)
+        .get_updates_connect_timeout(30)
+        .get_updates_read_timeout(30)
+        .build()
+    )
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("panel", panel))
+    app.add_handler(CommandHandler(list(CMDS), list_cmd))
+    app.add_handler(CommandHandler(["warn", "unwarn"], warn_cmd))
+    app.add_handler(CommandHandler(["filter", "unfilter"], filter_cmd))
+    app.add_handler(CommandHandler(["setreply", "delreply"], reply_cmd))
+    app.add_handler(CommandHandler("setwelcome", welcome_cmd))
+    app.add_handler(CommandHandler("clean", clean_cmd))
+    app.add_handler(MessageHandler(filters.TEXT & filters.Regex(r"^\s*پنل\s*$"), panel))
+    app.add_handler(MessageHandler(filters.TEXT & filters.Regex(r"^\s*راهنما\s*$"), help_text))
+    app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, on_members))
+    app.add_handler(CallbackQueryHandler(on_button))
+    app.add_handler(MessageHandler(filters.ChatType.GROUPS, enforce), group=1)
+    app.add_handler(
+        MessageHandler(filters.TEXT & filters.ChatType.GROUPS & ~filters.COMMAND, auto_reply),
+        group=2,
+    )
+    app.add_error_handler(on_error)
+    app.run_polling(
+        allowed_updates=["message", "edited_message", "callback_query"],
+        bootstrap_retries=-1,
+    )
+
+
+if __name__ == "__main__":
+    main()
+
+
+#END

@@ -1,17 +1,19 @@
-import asyncio
 import json
 import logging
 import os
+import re
+import time
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.constants import ChatType, ParseMode
+from telegram import InlineKeyboardButton as Btn
+from telegram import InlineKeyboardMarkup as Markup
+from telegram import Update
+from telegram.constants import ChatType
 from telegram.ext import (
     ApplicationBuilder,
     CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
     MessageHandler,
-    TypeHandler,
     filters,
 )
 
@@ -22,320 +24,537 @@ logging.getLogger("httpcore").setLevel(logging.WARNING)
 try:
     from config import TOKEN
 except ImportError:
-    raise SystemExit("فایل config.py روی سرور ساخته نشده است.")
-
-DEBUG = True
+    raise SystemExit("فایل config.py ساخته نشده است.")
 
 BASE_URL = "https://k.zetser.ir/bot"
 BASE_FILE_URL = "https://k.zetser.ir/file/bot"
 
-SYMBOLS = {0: "BAR", 1: "🍇", 2: "🍋", 3: "7️⃣"}
+GROUP_TYPES = (ChatType.GROUP, ChatType.SUPERGROUP)
+ADMIN_STATUSES = {"administrator", "creator", "owner", "admin"}
+PANEL_TEXT = "• لطفا بخش مورد نظر را انتخاب کنید :"
+SOON = "🚧 این بخش به‌زودی اضافه می‌شود."
 
-MODES = {
-    "all": ("همه", None),
-    "seven": ("7️⃣", 3),
-    "lemon": ("🍋", 2),
-    "grape": ("🍇", 1),
-    "bar": ("BAR", 0),
+LOCKS1 = [
+    ("hyperlink", "هایپر لینک"), ("link", "لینک"),
+    ("username", "یوزرنیم"), ("hashtag", "هشتگ"),
+    ("text", "نوشتار"), ("service", "سرویس کوارک"),
+    ("emoji", "ایموجی"), ("swear", "فحش"),
+    ("forward", "فوروارد"), ("button", "دکمه شیشه‌ای"),
+    ("game", "بازی"), ("hidden", "هویت مخفی"),
+    ("bot", "ربات"), ("addbot", "اد کردن ربات"),
+    ("edit", "ویرایش پیام"), ("editmedia", "ویرایش رسانه"),
+]
+LOCKS2 = [
+    ("file", "فایل"), ("photo", "عکس"), ("video", "ویدیو"),
+    ("sticker", "استیکر"), ("gif", "گیف"), ("voice", "ویس"),
+    ("contact", "مخاطب"), ("location", "لوکیشن"), ("cmds", "دستورات عمومی"),
+]
+ALL_LOCKS = LOCKS1 + LOCKS2
+DEFAULT_ON = {"link", "hyperlink", "file", "service", "bot", "addbot", "cmds"}
+
+LISTS = [
+    ("owners", "مالکین"), ("admins", "مدیران"), ("special", "اعضای ویژه"),
+    ("filters", "کلمات فیلتر"), ("muted", "سکوت شده‌ها"), ("banned", "بن شده‌ها"),
+    ("warns", "لیست اخطار"), ("exempt", "لیست معاف"),
+    ("autoreply", "پاسخ‌های خودکار"), ("fwd", "فوروارد مجاز"),
+    ("uname", "یوزرنیم مجاز"), ("sched", "پست زمان‌بندی شده"),
+]
+LIST_SOON = {"autoreply", "fwd", "uname", "sched"}
+
+ADV = [
+    ("temp", "⏱ رسانه موقت"), ("treason", "🔰 ضد خیانت"),
+    ("verify", "🔎 تایید هویت"), ("forcejoin", "📮 عضویت اجباری"),
+    ("forceadd", "🔮 اد اجباری"), ("welcome", "💬 خوش آمد"),
+    ("warns", "⚠️ تنظیم اخطار"), ("tabchi", "📚 ضد تبچی"),
+    ("strict", "✂️ سختگیرانه"), ("autolock", "✅ قفل خودکار"),
+    ("flood", "🖋 پیام رگباری"), ("limit", "♻️ قفل لیمیت"),
+    ("perms", "⚙️ اختیارات گروه"), ("features", "🔒 قفل امکانات"),
+    ("clean", "🧹 پاکسازی گروه"), ("tz", "🧭 Time Zone"),
+    ("reports", "📫 گزارشات"),
+]
+
+HELP_ITEMS = [
+    ("locks", "مدیریت قفل‌ها"), ("settings", "تنظیمی"), ("tabchi", "تبچی ها"),
+    ("punish", "مجازات کاربران"), ("userpanel", "پنل کاربر"),
+    ("roles", "ارتقا و عزل کاربران"), ("words", "فیلتر کلمات"),
+    ("clean", "پاکسازی"), ("welcome", "خوش آمدگویی"), ("forceadd", "اد اجباری"),
+    ("stats", "آمار فعالیت‌ها"), ("forcejoin", "عضویت اجباری"),
+    ("auto", "پاسخ خودکار"), ("fun", "سرگرمی و کاربردی"),
+]
+HELP = {
+    "locks": "🔒 با «پنل» ← «قفل ها» هر قفل را روشن یا خاموش کنید. قفل‌های روشن پیام‌های ممنوع اعضا را پاک می‌کنند. ربات باید ادمین باشد و اجازه‌ی حذف پیام داشته باشد.",
+    "punish": "⚖️ با ریپلای روی پیام کاربر:\n/mute و /unmute ← سکوت و رفع سکوت\n/ban و /unban ← بن و رفع بن\n/warn و /unwarn ← اخطار و حذف اخطار",
+    "roles": "👑 با ریپلای روی پیام کاربر:\n/addadmin و /deladmin ← مدیر ربات\n/special و /unspecial ← عضو ویژه\n/exempt و /unexempt ← معاف از قفل‌ها",
+    "words": "🔤 /filter کلمه ← افزودن کلمه به فیلتر\n/unfilter کلمه ← حذف کلمه\n(قفل «فحش» خودکار روشن می‌شود)",
+    "welcome": "💬 از «تنظیمات پیشرفته» ← «خوش آمد» پیام خوش‌آمدگویی را روشن یا خاموش کنید.",
 }
 
-ADMIN_STATUSES = {"administrator", "creator", "owner", "admin"}
-GROUP_TYPES = (ChatType.GROUP, ChatType.SUPERGROUP)
+DATA_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data.json")
+try:
+    with open(DATA_FILE, encoding="utf-8") as f:
+        DB = json.load(f)
+except Exception:
+    DB = {}
 
-ADMINS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "admins.json")
 
-games = {}
-
-
-def load_admins():
+def save():
     try:
-        with open(ADMINS_FILE, encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return {}
-
-
-def save_admins(data):
-    try:
-        with open(ADMINS_FILE, "w", encoding="utf-8") as f:
-            json.dump(data, f)
+        with open(DATA_FILE, "w", encoding="utf-8") as f:
+            json.dump(DB, f, ensure_ascii=False)
     except Exception as e:
-        logging.error("save admins failed: %s", e)
+        logging.error("save failed: %s", e)
 
 
-admins = load_admins()
+def chat_db(cid):
+    d = DB.setdefault(str(cid), {})
+    for k in ("owners", "admins", "special", "muted", "banned", "exempt", "filters"):
+        d.setdefault(k, [])
+    d.setdefault("warns", {})
+    d.setdefault("names", {})
+    d.setdefault("welcome", True)
+    d.setdefault("max_warns", 3)
+    locks = d.setdefault("locks", {})
+    for k, _ in ALL_LOCKS:
+        locks.setdefault(k, k in DEFAULT_ON)
+    return d
 
 
-def get_admins(chat_id):
-    return admins.get(str(chat_id), [])
+def remember(d, u):
+    name = u.full_name or str(u.id)
+    if u.username:
+        name += f" (@{u.username})"
+    d["names"][str(u.id)] = name
 
 
-def add_admin(chat_id, user_id):
-    lst = admins.setdefault(str(chat_id), [])
-    if user_id not in lst:
-        lst.append(user_id)
-        save_admins(admins)
+def label(d, uid):
+    return d["names"].get(str(uid), str(uid))
 
 
-async def is_admin(context, chat_id, user_id) -> bool:
-    if user_id in get_admins(chat_id):
+_cache = {}
+
+
+async def is_admin(context, cid, uid):
+    d = chat_db(cid)
+    if uid in d["owners"] or uid in d["admins"]:
         return True
+    hit = _cache.get((cid, uid))
+    if hit and time.time() - hit[0] < 60:
+        return hit[1]
+    ok = False
     try:
-        member = await context.bot.get_chat_member(chat_id, user_id)
-        return str(getattr(member, "status", "")).lower() in ADMIN_STATUSES
+        m = await context.bot.get_chat_member(cid, uid)
+        ok = str(getattr(m.status, "value", m.status)).lower() in ADMIN_STATUSES
     except Exception:
-        return False
+        pass
+    _cache[(cid, uid)] = (time.time(), ok)
+    return ok
 
 
-async def safe_answer(query, text=None, alert=False):
-    try:
-        await query.answer(text, show_alert=alert)
-    except Exception as e:
-        logging.warning("answer_callback_query failed: %s", e)
+def b(text, data):
+    return Btn(text, callback_data=data)
 
 
-async def safe_edit(query, context, chat_id, text):
-    try:
-        await query.edit_message_text(text)
-    except Exception as e:
-        logging.warning("edit_message_text failed (%s), sending new message", e)
-        await context.bot.send_message(chat_id, text)
+def grid(items, per=2):
+    return [items[i:i + per] for i in range(0, len(items), per)]
 
 
-def decode_slot(value: int):
-    v = value - 1
-    return v % 4, (v // 4) % 4, (v // 16) % 4
+def main_kb(c):
+    return Markup([
+        [b("قفل ها", f"p:locks:{c}"), b("لیست ها", f"p:lists:{c}")],
+        [b("تنظیمات پیشرفته", f"p:adv:{c}"), b("راهنما", f"p:help:{c}")],
+        [b("• بستن", f"p:close:{c}")],
+    ])
 
 
-def keyboard(chat_id) -> InlineKeyboardMarkup:
-    c = chat_id
-    return InlineKeyboardMarkup(
-        [
-            [InlineKeyboardButton("🎰 همه", callback_data=f"mode:all:{c}")],
-            [
-                InlineKeyboardButton("7️⃣", callback_data=f"mode:seven:{c}"),
-                InlineKeyboardButton("🍋", callback_data=f"mode:lemon:{c}"),
-            ],
-            [
-                InlineKeyboardButton("🍇", callback_data=f"mode:grape:{c}"),
-                InlineKeyboardButton("BAR", callback_data=f"mode:bar:{c}"),
-            ],
-            [InlineKeyboardButton("🔙 بازگشت", callback_data=f"back:x:{c}")],
-        ]
+def back_row(c, to="main"):
+    return [b("◄ بازگشت", f"p:{to}:{c}")]
+
+
+def locks_kb(d, c, page):
+    items = LOCKS1 if page == 1 else LOCKS2
+    btns = [b(("✓ " if d["locks"][k] else "") + name, f"t:{k}:{c}") for k, name in items]
+    nav = [b("صفحه بعد ►", f"p:locks2:{c}")] if page == 1 else [b("◄ صفحه قبل", f"p:locks:{c}")]
+    return Markup(grid(btns) + [nav, back_row(c)])
+
+
+def lists_text(d):
+    return (
+        "📋 لیست‌ها\n\n"
+        f"مالکین : {len(d['owners'])}\nمدیران : {len(d['admins'])}\n"
+        f"ویژه ها : {len(d['special'])}\nسکوت شدگان : {len(d['muted'])}\n"
+        f"بن شدگان : {len(d['banned'])}\nاخطار گرفتگان : {len(d['warns'])}\n"
+        f"معاف شدگان : {len(d['exempt'])}\nکلمات فیلتر : {len(d['filters'])}"
     )
 
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("خوش آمدید! 👋\n\n📖 /help برای راهنما")
+def list_text(d, key):
+    title = dict(LISTS)[key]
+    if key == "warns":
+        items = [f"{label(d, u)} : {n}" for u, n in d["warns"].items()]
+    elif key == "filters":
+        items = list(d["filters"])
+    else:
+        items = [label(d, u) for u in d[key]]
+    body = "\n".join(f"{i}. {x}" for i, x in enumerate(items, 1)) or "خالی است."
+    return f"📋 {title}\n\n{body}"
 
 
-async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(
-        "📖 راهنما\n\n"
-        "/startgame ← شروع بازی (فقط مدیران)\n"
-        "/endgame ← پایان بازی و اعلام برندگان\n"
-        "/addadmin ← (ریپلای روی پیام یک نفر) اضافه کردن مدیر بازی\n"
-        "/help ← راهنما\n\n"
-        "بعد از شروع بازی، ایموجی 🎰 بفرستید. "
-        "اگر سه نماد مطابق ست انتخاب‌شده بیاید، برنده می‌شوید."
+def adv_text(d):
+    return (
+        "〰 تنظیمات پیشرفته :\n\n"
+        f"خوش آمدگویی : {'فعال' if d['welcome'] else 'غیرفعال'}\n"
+        f"حداکثر اخطار : {d['max_warns']}"
     )
 
 
-async def on_new_members(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    msg = update.effective_message
-    if not msg or not msg.new_chat_members:
-        return
-    if not any(u.id == context.bot.id for u in msg.new_chat_members):
-        return
-    adder = msg.from_user
-    if adder and adder.id != context.bot.id and not get_admins(msg.chat_id):
-        add_admin(msg.chat_id, adder.id)
-        await msg.reply_text(
-            "سلام! 👋 شما به‌عنوان مدیر بازی این گروه ثبت شدید.\n"
-            "برای شروع /startgame را بفرستید."
-        )
-
-
-async def startgame(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    chat = update.effective_chat
-    user = update.effective_user
-    if chat.type not in GROUP_TYPES:
-        await update.message.reply_text("این دستور فقط داخل گروه کار می‌کند.")
-        return
-
-    if not await is_admin(context, chat.id, user.id):
-        if not get_admins(chat.id):
-            add_admin(chat.id, user.id)
-            await update.message.reply_text("✅ شما به‌عنوان مدیر بازی این گروه ثبت شدید.")
-        else:
-            await update.message.reply_text(
-                "فقط مدیران بازی می‌توانند این کار را بکنند.\n"
-                "مدیر فعلی می‌تواند با ریپلای روی پیام شما و ارسال /addadmin شما را اضافه کند."
+async def show(query, context, cid, text, markup):
+    msg = query.message
+    if msg is not None:
+        try:
+            await context.bot.edit_message_text(
+                text, chat_id=cid, message_id=msg.message_id, reply_markup=markup
             )
             return
+        except Exception as e:
+            logging.warning("edit failed: %s", e)
+        try:
+            await msg.delete()
+        except Exception:
+            pass
+    await context.bot.send_message(cid, text, reply_markup=markup)
 
-    if chat.id in games:
-        await update.message.reply_text("یک بازی در جریان است. برای پایان از /endgame استفاده کنید.")
+
+async def safe_answer(q, text=None, alert=False):
+    try:
+        await q.answer(text, show_alert=alert)
+    except Exception as e:
+        logging.warning("answer failed: %s", e)
+
+
+async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    parts = (q.data or "").split(":")
+    if len(parts) < 3:
         return
-    await update.message.reply_text(
-        "🎰 نوع ست کازینو را انتخاب کنید:", reply_markup=keyboard(chat.id)
+    kind, arg = parts[0], parts[1]
+    try:
+        cid = int(parts[2])
+    except ValueError:
+        return
+    if not await is_admin(context, cid, q.from_user.id):
+        await safe_answer(q, "فقط مدیران می‌توانند از پنل استفاده کنند.", True)
+        return
+    d = chat_db(cid)
+    await safe_answer(q)
+
+    if kind == "p":
+        if arg == "main":
+            await show(q, context, cid, PANEL_TEXT, main_kb(cid))
+        elif arg in ("locks", "locks2"):
+            page = 1 if arg == "locks" else 2
+            title = "اول" if page == 1 else "دوم"
+            await show(q, context, cid,
+                       f"پنل تنظیمات گروه :\nپنل اصلی ← قفلها ← بخش {title}",
+                       locks_kb(d, cid, page))
+        elif arg == "lists":
+            btns = [b(name, f"l:{k}:{cid}") for k, name in LISTS]
+            await show(q, context, cid, lists_text(d), Markup(grid(btns) + [back_row(cid)]))
+        elif arg == "adv":
+            btns = [b(name, f"a:{k}:{cid}") for k, name in ADV]
+            await show(q, context, cid, adv_text(d), Markup(grid(btns) + [back_row(cid)]))
+        elif arg == "help":
+            btns = [b(name, f"h:{k}:{cid}") for k, name in HELP_ITEMS]
+            await show(q, context, cid, "📚 راهنمای ربات صفحه اصلی :",
+                       Markup(grid(btns) + [back_row(cid)]))
+        elif arg == "close":
+            try:
+                await q.message.delete()
+            except Exception:
+                await show(q, context, cid, "پنل بسته شد.", None)
+
+    elif kind == "t":
+        if arg in d["locks"]:
+            d["locks"][arg] = not d["locks"][arg]
+            save()
+            page = 1 if arg in dict(LOCKS1) else 2
+            title = "اول" if page == 1 else "دوم"
+            await show(q, context, cid,
+                       f"پنل تنظیمات گروه :\nپنل اصلی ← قفلها ← بخش {title}",
+                       locks_kb(d, cid, page))
+
+    elif kind == "l":
+        if arg in LIST_SOON:
+            await safe_answer(q, SOON, True)
+        elif arg in dict(LISTS):
+            await show(q, context, cid, list_text(d, arg), Markup([back_row(cid, "lists")]))
+
+    elif kind == "a":
+        if arg == "welcome":
+            d["welcome"] = not d["welcome"]
+            save()
+        elif arg == "warns":
+            d["max_warns"] = 2 if d["max_warns"] >= 5 else d["max_warns"] + 1
+            save()
+        else:
+            await safe_answer(q, SOON, True)
+            return
+        btns = [b(name, f"a:{k}:{cid}") for k, name in ADV]
+        await show(q, context, cid, adv_text(d), Markup(grid(btns) + [back_row(cid)]))
+
+    elif kind == "h":
+        await show(q, context, cid, HELP.get(arg, SOON), Markup([back_row(cid, "help")]))
+    async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.effective_message.reply_text(
+        "سلام! 👋 ربات را داخل گروه ادمین کنید و «پنل» بنویسید."
     )
 
 
-async def addadmin(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    chat = update.effective_chat
-    user = update.effective_user
-    msg = update.message
+async def panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat, user, msg = update.effective_chat, update.effective_user, update.effective_message
     if chat.type not in GROUP_TYPES:
         await msg.reply_text("این دستور فقط داخل گروه کار می‌کند.")
         return
     if not await is_admin(context, chat.id, user.id):
-        await msg.reply_text("فقط مدیران بازی می‌توانند مدیر اضافه کنند.")
+        return
+    await msg.reply_text(PANEL_TEXT, reply_markup=main_kb(chat.id))
+
+
+async def help_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat, user, msg = update.effective_chat, update.effective_user, update.effective_message
+    if chat.type not in GROUP_TYPES or not await is_admin(context, chat.id, user.id):
+        return
+    btns = [b(name, f"h:{k}:{chat.id}") for k, name in HELP_ITEMS]
+    await msg.reply_text("📚 راهنمای ربات صفحه اصلی :",
+                         reply_markup=Markup(grid(btns) + [back_row(chat.id)]))
+
+
+CMDS = {
+    "mute": ("muted", True), "unmute": ("muted", False),
+    "ban": ("banned", True), "unban": ("banned", False),
+    "addadmin": ("admins", True), "deladmin": ("admins", False),
+    "special": ("special", True), "unspecial": ("special", False),
+    "exempt": ("exempt", True), "unexempt": ("exempt", False),
+}
+
+
+async def list_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat, user, msg = update.effective_chat, update.effective_user, update.effective_message
+    if chat.type not in GROUP_TYPES or not await is_admin(context, chat.id, user.id):
+        return
+    cmd = msg.text.split()[0][1:].split("@")[0].lower()
+    key, add = CMDS[cmd]
+    target = msg.reply_to_message.from_user if msg.reply_to_message else None
+    if not target:
+        await msg.reply_text("روی پیام کاربر ریپلای کنید و دستور را بفرستید.")
+        return
+    d = chat_db(chat.id)
+    remember(d, target)
+    lst = d[key]
+    if add and target.id not in lst:
+        lst.append(target.id)
+    if not add and target.id in lst:
+        lst.remove(target.id)
+    if key == "banned":
+        try:
+            if add:
+                await context.bot.ban_chat_member(chat.id, target.id)
+            else:
+                await context.bot.unban_chat_member(chat.id, target.id, only_if_banned=True)
+        except Exception as e:
+            logging.warning("ban api failed: %s", e)
+    save()
+    await msg.reply_text(f"✅ انجام شد: {label(d, target.id)}")
+
+
+async def warn_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat, user, msg = update.effective_chat, update.effective_user, update.effective_message
+    if chat.type not in GROUP_TYPES or not await is_admin(context, chat.id, user.id):
         return
     target = msg.reply_to_message.from_user if msg.reply_to_message else None
     if not target:
-        await msg.reply_text("روی پیام کسی که می‌خواهید مدیر شود ریپلای کنید و /addadmin بفرستید.")
+        await msg.reply_text("روی پیام کاربر ریپلای کنید و دستور را بفرستید.")
         return
-    add_admin(chat.id, target.id)
-    await msg.reply_text(
-        f"✅ {target.mention_html()} به مدیران بازی اضافه شد.",
-        parse_mode=ParseMode.HTML,
-    )
-
-
-async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    logging.info("callback received: data=%s from=%s", query.data, query.from_user.id)
-    try:
-        parts = (query.data or "").split(":")
-        action = parts[0]
-        mode = parts[1] if len(parts) > 1 else ""
+    d = chat_db(chat.id)
+    remember(d, target)
+    cmd = msg.text.split()[0][1:].split("@")[0].lower()
+    key = str(target.id)
+    if cmd == "unwarn":
+        d["warns"].pop(key, None)
+        save()
+        await msg.reply_text("✅ اخطارهای کاربر پاک شد.")
+        return
+    n = d["warns"].get(key, 0) + 1
+    d["warns"][key] = n
+    text = f"⚠️ اخطار {n} از {d['max_warns']} برای {label(d, target.id)}"
+    if n >= d["max_warns"]:
+        d["warns"].pop(key, None)
+        if target.id not in d["banned"]:
+            d["banned"].append(target.id)
         try:
-            chat_id = int(parts[2])
-        except (IndexError, ValueError):
-            msg = query.message
-            if msg is not None and getattr(msg, "chat", None) is not None:
-                chat_id = msg.chat.id
-            else:
-                chat_id = update.effective_chat.id
-
-        if not await is_admin(context, chat_id, query.from_user.id):
-            await safe_answer(query, "فقط مدیران بازی می‌توانند انتخاب کنند.", alert=True)
-            return
-
-        if action == "back":
-            await safe_answer(query)
-            await safe_edit(query, context, chat_id, "لغو شد.")
-            return
-
-        if action == "mode":
-            if mode not in MODES:
-                await safe_answer(query)
-                return
-            if chat_id in games:
-                await safe_answer(query, "بازی در جریان است.", alert=True)
-                return
-            games[chat_id] = {"mode": mode, "winners": []}
-            logging.info("GAME STARTED chat_id=%s mode=%s", chat_id, mode)
-            label = MODES[mode][0]
-            await safe_answer(query, "بازی شروع شد!")
-            await safe_edit(
-                query,
-                context,
-                chat_id,
-                f"✅ بازی شروع شد!\nست برنده: {label}\n\n🎰 ایموجی اسلات بفرستید و شانستان را امتحان کنید.",
-            )
-    except Exception as e:
-        logging.error("on_button error", exc_info=e)
-        await safe_answer(query, f"خطا: {e}", alert=True)
+            await context.bot.ban_chat_member(chat.id, target.id)
+        except Exception as e:
+            logging.warning("ban api failed: %s", e)
+        text += "\n🚫 به‌دلیل رسیدن به حداکثر اخطار بن شد."
+    save()
+    await msg.reply_text(text)
 
 
-async def log_everything(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    try:
-        logging.info("UPDATE: %s", str(update.to_dict())[:500])
-    except Exception:
-        pass
-
-
-async def on_group_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    msg = update.effective_message
-    if msg is None:
+async def filter_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat, user, msg = update.effective_chat, update.effective_user, update.effective_message
+    if chat.type not in GROUP_TYPES or not await is_admin(context, chat.id, user.id):
         return
-
-    game = games.get(msg.chat_id)
-    logging.info(
-        "GROUP MSG chat_id=%s has_game=%s has_dice=%s games=%s",
-        msg.chat_id,
-        bool(game),
-        getattr(msg, "dice", None) is not None,
-        list(games.keys()),
-    )
-    if not game:
+    word = " ".join(context.args).strip().lower()
+    if not word:
+        await msg.reply_text("کلمه را بعد از دستور بنویسید. مثال: /filter کلمه")
         return
-
-    dice = getattr(msg, "dice", None)
-    text = msg.text or ""
-
-    if dice is None:
-        if "🎰" in text and DEBUG:
-            await msg.reply_text("🔧 ربات پیام متنی 🎰 دید، ولی به‌صورت dice نبود.")
-        return
-
-    emoji = getattr(dice, "emoji", "")
-    value = getattr(dice, "value", None)
-
-    if "🎰" not in str(emoji):
-        return
-
-    if getattr(msg, "forward_origin", None) or getattr(msg, "forward_date", None):
-        return
-
-    left, mid, right = decode_slot(value)
-    logging.info("slot emoji=%s value=%s -> %s %s %s", emoji, value, left, mid, right)
-
-    if DEBUG:
-        await msg.reply_text(
-            f"🔧 emoji={emoji} | value={value} | نمادها={left},{mid},{right} | ست={game['mode']}"
-        )
-
-    if not (left == mid == right):
-        return
-
-    target = MODES[game["mode"]][1]
-    if target is not None and left != target:
-        return
-
-    await asyncio.sleep(3)
-
-    if msg.chat_id not in games:
-        return
-
-    user = update.effective_user
-    game["winners"].append(user.mention_html())
-    await msg.reply_text(
-        f"🎉 تبریک {user.mention_html()}!\nسه‌تایی {SYMBOLS[left]} آوردی و برنده شدی!",
-        parse_mode=ParseMode.HTML,
-    )
-
-
-async def endgame(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    chat = update.effective_chat
-    user = update.effective_user
-    if not await is_admin(context, chat.id, user.id):
-        await update.message.reply_text("فقط مدیران بازی می‌توانند بازی را تمام کنند.")
-        return
-
-    game = games.pop(chat.id, None)
-    if not game:
-        await update.message.reply_text("بازی‌ای در جریان نیست.")
-        return
-
-    if game["winners"]:
-        lines = "\n".join(f"{i}. {w}" for i, w in enumerate(game["winners"], 1))
-        text = f"🏁 بازی تمام شد.\n\n🏆 برندگان:\n{lines}"
+    d = chat_db(chat.id)
+    cmd = msg.text.split()[0][1:].split("@")[0].lower()
+    if cmd == "filter":
+        if word not in d["filters"]:
+            d["filters"].append(word)
+        d["locks"]["swear"] = True
+        await msg.reply_text("✅ به فیلتر اضافه شد.")
     else:
-        text = "🏁 بازی تمام شد. این دور برنده‌ای نداشتیم."
-    await update.message.reply_text(text, parse_mode=ParseMode.HTML)
+        if word in d["filters"]:
+            d["filters"].remove(word)
+        await msg.reply_text("✅ از فیلتر حذف شد.")
+    save()
+
+
+def mention(u):
+    return f"@{u.username}" if u.username else u.full_name
+
+
+async def install(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg = update.effective_message
+    cid = msg.chat_id
+    d = chat_db(cid)
+    try:
+        for a in await context.bot.get_chat_administrators(cid):
+            u = a.user
+            if u.is_bot:
+                continue
+            remember(d, u)
+            status = str(getattr(a.status, "value", a.status)).lower()
+            target = d["owners"] if status in ("creator", "owner") else d["admins"]
+            if u.id not in target:
+                target.append(u.id)
+    except Exception as e:
+        logging.warning("get admins failed: %s", e)
+    adder = msg.from_user
+    if adder and not adder.is_bot and not d["owners"]:
+        remember(d, adder)
+        d["owners"].append(adder.id)
+    save()
+    owners = "\n".join(f"▸ {label(d, u)}" for u in d["owners"]) or "▸ ثبت نشد"
+    admins = "\n".join(f"▸ {label(d, u)}" for u in d["admins"]) or "▸ ثبت نشد"
+    await msg.reply_text(
+        "🔰 ربات با موفقیت در گروه نصب شد\n\n"
+        f"➕ مالک گروه:\n{owners}\n\n"
+        f"➕ ادمین های گروه:\n{admins}\n\n"
+        "🛠 بطور پیشفرض قفل های زیر در گروه شما فعال شد :\n\n"
+        "✅ قفل لینک فعال\n✅ قفل فایل فعال\n✅ قفل سرویس کوارک فعال\n"
+        "✅ قفل ورود ربات فعال\n✅ قفل اد کننده ربات فعال\n"
+        "✅ قفل دستورات عمومی فعال\n✅ خوش آمدگویی فعال\n\n"
+        "📚 برای مشاهده راهنما کلمه «راهنما» را ارسال نمایید\n"
+        "⚙️ برای دریافت پنل تنظیمات کلمه «پنل» را ارسال نمایید"
+    )
+
+
+async def on_members(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg = update.effective_message
+    cid = msg.chat_id
+    if any(u.id == context.bot.id for u in msg.new_chat_members):
+        await install(update, context)
+        return
+    d = chat_db(cid)
+    adder = msg.from_user
+    adder_ok = bool(adder) and await is_admin(context, cid, adder.id)
+    for u in msg.new_chat_members:
+        if u.is_bot and (d["locks"]["bot"] or d["locks"]["addbot"]) and not adder_ok:
+            try:
+                await context.bot.ban_chat_member(cid, u.id)
+            except Exception as e:
+                logging.warning("kick bot failed: %s", e)
+            continue
+        if u.id in d["banned"]:
+            try:
+                await context.bot.ban_chat_member(cid, u.id)
+            except Exception:
+                pass
+            continue
+        if d["welcome"] and not u.is_bot:
+            await msg.reply_text(f"🌹 {mention(u)} به گروه خوش آمدی!")
+
+
+LINK_RE = re.compile(r"(https?://|www\.|t\.me/|\b[\w-]+\.(?:com|ir|org|net|me|io|info|xyz)\b)", re.I)
+USER_RE = re.compile(r"@\w{3,}")
+TAG_RE = re.compile(r"#\w+")
+EMOJI_RE = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF]")
+
+
+async def enforce(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg, chat, user = update.effective_message, update.effective_chat, update.effective_user
+    if msg is None or chat is None or user is None or chat.type not in GROUP_TYPES:
+        return
+    if user.id == context.bot.id:
+        return
+    d = chat_db(chat.id)
+    L = d["locks"]
+
+    async def kill():
+        try:
+            await msg.delete()
+        except Exception as e:
+            logging.warning("delete failed: %s", e)
+
+    if (msg.new_chat_members or msg.left_chat_member or msg.pinned_message
+            or msg.new_chat_title or msg.new_chat_photo or msg.delete_chat_photo):
+        if L["service"]:
+            await kill()
+        return
+
+    if await is_admin(context, chat.id, user.id) or user.id in d["special"] or user.id in d["exempt"]:
+        return
+
+    if user.id in d["muted"] or user.id in d["banned"]:
+        await kill()
+        return
+
+    text = (msg.text or msg.caption or "")
+    low = text.lower()
+    ents = list(msg.entities or []) + list(msg.caption_entities or [])
+    types = {str(getattr(e.type, "value", e.type)) for e in ents}
+    edited = update.edited_message is not None
+    forwarded = getattr(msg, "forward_origin", None) or getattr(msg, "forward_date", None)
+
+    checks = [
+        L["link"] and (LINK_RE.search(text) or "url" in types),
+        L["hyperlink"] and "text_link" in types,
+        L["username"] and USER_RE.search(text),
+        L["hashtag"] and TAG_RE.search(text),
+        L["text"] and msg.text and not msg.text.startswith("/"),
+        L["emoji"] and EMOJI_RE.search(text),
+        L["swear"] and any(w in low for w in d["filters"]),
+        L["forward"] and forwarded,
+        L["button"] and msg.reply_markup,
+        L["game"] and (msg.game or msg.dice),
+        L["hidden"] and msg.sender_chat,
+        L["bot"] and user.is_bot,
+        L["edit"] and edited,
+        L["editmedia"] and edited and (msg.photo or msg.video or msg.document or msg.animation or msg.audio),
+        L["file"] and msg.document and not msg.animation,
+        L["photo"] and msg.photo,
+        L["video"] and (msg.video or msg.video_note),
+        L["sticker"] and msg.sticker,
+        L["gif"] and msg.animation,
+        L["voice"] and (msg.voice or msg.audio),
+        L["contact"] and msg.contact,
+        L["location"] and msg.location,
+        L["cmds"] and text.startswith("/"),
+    ]
+    if any(checks):
+        await kill()
 
 
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE):
@@ -357,23 +576,20 @@ def main():
         .get_updates_read_timeout(30)
         .build()
     )
-    app.add_handler(TypeHandler(Update, log_everything), group=-1)
     app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("help", help_cmd))
-    app.add_handler(CommandHandler("startgame", startgame))
-    app.add_handler(CommandHandler("endgame", endgame))
-    app.add_handler(CommandHandler("addadmin", addadmin))
+    app.add_handler(CommandHandler("panel", panel))
+    app.add_handler(CommandHandler(list(CMDS), list_cmd))
+    app.add_handler(CommandHandler(["warn", "unwarn"], warn_cmd))
+    app.add_handler(CommandHandler(["filter", "unfilter"], filter_cmd))
+    app.add_handler(MessageHandler(filters.TEXT & filters.Regex(r"^\s*پنل\s*$"), panel))
+    app.add_handler(MessageHandler(filters.TEXT & filters.Regex(r"^\s*راهنما\s*$"), help_text))
+    app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, on_members))
     app.add_handler(CallbackQueryHandler(on_button))
-    app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, on_new_members))
-    app.add_handler(
-        MessageHandler(filters.ChatType.GROUPS & ~filters.COMMAND, on_group_message)
-    )
+    app.add_handler(MessageHandler(filters.ChatType.GROUPS, enforce), group=1)
     app.add_error_handler(on_error)
     app.run_polling(
-        allowed_updates=["message", "callback_query"],
+        allowed_updates=["message", "edited_message", "callback_query"],
         bootstrap_retries=-1,
-        timeout=0,
-        poll_interval=1.0,
     )
 
 

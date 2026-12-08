@@ -314,10 +314,17 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat, user, msg = update.effective_chat, update.effective_user, update.effective_message
+    logging.info("PANEL from=%s chat=%s type=%s", user.id, chat.id, chat.type)
     if chat.type not in GROUP_TYPES:
         await msg.reply_text("این دستور فقط داخل گروه کار می‌کند.")
         return
+    d = chat_db(chat.id)
+    if not d["owners"] and not d["admins"]:
+        remember(d, user)
+        d["owners"].append(user.id)
+        save()
     if not await is_admin(context, chat.id, user.id):
+        await msg.reply_text("فقط مدیران می‌توانند از پنل استفاده کنند.")
         return
     await msg.reply_text(PANEL_TEXT, reply_markup=main_kb(chat.id))
 

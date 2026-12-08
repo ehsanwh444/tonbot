@@ -339,6 +339,12 @@ def main():
         .base_url(BASE_URL)
         .base_file_url(BASE_FILE_URL)
         .concurrent_updates(True)
+        .connect_timeout(30)
+        .read_timeout(30)
+        .write_timeout(30)
+        .pool_timeout(30)
+        .get_updates_connect_timeout(30)
+        .get_updates_read_timeout(30)
         .build()
     )
     app.add_handler(TypeHandler(Update, log_everything), group=-1)
@@ -353,7 +359,10 @@ def main():
         MessageHandler(filters.ChatType.GROUPS & ~filters.COMMAND, on_group_message)
     )
     app.add_error_handler(on_error)
-    app.run_polling(allowed_updates=["message", "callback_query"])
+    app.run_polling(
+        allowed_updates=["message", "callback_query"],
+        bootstrap_retries=-1,
+    )
 
 
 if __name__ == "__main__":

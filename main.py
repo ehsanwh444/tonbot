@@ -372,6 +372,8 @@ def main():
     app.run_polling(
         allowed_updates=["message", "callback_query"],
         bootstrap_retries=-1,
+        timeout=0,
+        poll_interval=1.0,
     )
 
 

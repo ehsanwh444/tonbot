@@ -445,6 +445,19 @@ m.HELP["locks"] += (
     "تغییر متن: /setlocktext متن (با {name} و {lock})\nخاموش و روشن: /locknotice off | on"
 )
 
+from telegram.ext import Application
+
+_orig_polling = Application.run_polling
+
+
+def _slow_polling(self, *args, **kwargs):
+    kwargs.setdefault("poll_interval", 3.0)
+    kwargs.setdefault("timeout", 20)
+    return _orig_polling(self, *args, **kwargs)
+
+
+Application.run_polling = _slow_polling
+
 if __name__ == "__main__":
     m.main()
 

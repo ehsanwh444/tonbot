@@ -53,8 +53,10 @@ def remember_person(u):
 
 
 def who(uid):
-    name = G["people"].get(str(uid), {}).get("name") or "—"
-    return f"🆔 آیدی عددی: {uid}\nنام: {name}"
+    p = G["people"].get(str(uid), {})
+    name = p.get("name") or "—"
+    uname = p.get("username")
+    return f"🆔 آیدی عددی: {uid}\nیوزرنیم: {'@' + uname if uname else 'ندارد'}\nنام: {name}"
 
 
 async def notify_owner(context, text):

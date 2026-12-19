@@ -10,6 +10,6 @@ core = importlib.util.module_from_spec(spec)
 sys.modules["main"] = core
 spec.loader.exec_module(core)
 
-import fixes  # همه‌ی فایل‌های اضافه را به ترتیب لود می‌کند
+import perms  # همه‌ی فایل‌های اضافه را به ترتیب لود می‌کند
 
 core.main()

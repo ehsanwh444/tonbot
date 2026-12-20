@@ -12,6 +12,6 @@ core = importlib.util.module_from_spec(spec)
 sys.modules["main"] = core
 spec.loader.exec_module(core)
 
-import batch2  # همه‌ی فایل‌های اضافه را به ترتیب لود می‌کند
+import giftfix  # همه‌ی فایل‌های اضافه را به ترتیب لود می‌کند
 
 core.main()

@@ -12,6 +12,6 @@ core = importlib.util.module_from_spec(spec)
 sys.modules["main"] = core
 spec.loader.exec_module(core)
 
-import perms  # همه‌ی فایل‌های اضافه را به ترتیب لود می‌کند
+import finder  # همه‌ی فایل‌های اضافه را به ترتیب لود می‌کند
 
 core.main()

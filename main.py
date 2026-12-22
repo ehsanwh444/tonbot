@@ -12,6 +12,6 @@ core = importlib.util.module_from_spec(spec)
 sys.modules["main"] = core
 spec.loader.exec_module(core)
 
-import games  # همه‌ی فایل‌های اضافه را به ترتیب لود می‌کند
+import modes  # همه‌ی فایل‌های اضافه را به ترتیب لود می‌کند
 
 core.main()

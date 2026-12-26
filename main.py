@@ -2,7 +2,7 @@ import importlib.util
 import os
 import sys
 
-BASE = os.path.dirname(os.path.abspath(file))
+BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE)
 
 import qfix  # رفع ارور اطلاعات عضویت کوارک

@@ -517,7 +517,6 @@ async def id_watcher(app):
                         try:
                             await app.bot.send_message(int(uid), "⏰ اشتراک پیدا کردن آیدی شما کمتر از ۳ روز دیگر تمام می‌شود.", reply_markup=renew)
                         except Exception:
-                                   except Exception:
                             pass
                     if left < 86400 and not s.get("notified"):
                         s["notified"] = True
